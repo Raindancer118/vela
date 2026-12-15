@@ -309,7 +309,13 @@ impl BuiltinIndex {
         // Depth = number of '/' in the path, for the score.
         let mut depth = vec![0u16; self.nodes.len()];
         let joined = words.join(" ");
+        // Only the best few are ever looked at; no need to sort the rest.
+        let keep = limit * 8;
         let mut scored: Vec<(f64, u32)> = Vec::new();
+        // Nodes that match only through a parent directory ("re" in
+        // "Rechnungen/…") score exactly -depth, so per depth the first
+        // `keep` are enough. Short queries match whole subtrees this way.
+        let mut inherited: Vec<Vec<u32>> = Vec::new();
         for i in 0..self.nodes.len() {
             let n = &self.nodes[i];
             if n.parent == NO_PARENT {
@@ -321,9 +327,20 @@ impl BuiltinIndex {
                 continue;
             }
             let p = n.parent as usize;
+            let own = mask[i];
             mask[i] |= mask[p];
             depth[i] = depth[p] + 1;
             if mask[i] & (full | OTHER_ROOT) != full {
+                continue;
+            }
+            if own == 0 && spanning.is_empty() {
+                let d = depth[i] as usize;
+                if inherited.len() <= d {
+                    inherited.resize_with(d + 1, Vec::new);
+                }
+                if inherited[d].len() < keep {
+                    inherited[d].push(i as u32);
+                }
                 continue;
             }
             if !spanning.is_empty() && !spanning.iter().all(|w| contains_ci(&self.path(i as u32), w)) {
@@ -332,9 +349,10 @@ impl BuiltinIndex {
             let name = self.lower_name(n, self.nodes.get(i + 1));
             scored.push((score_name(name, depth[i] as usize, words, &joined), i as u32));
         }
+        for (d, nodes) in inherited.iter().enumerate() {
+            scored.extend(nodes.iter().map(|&i| (-(d.min(20) as f64), i)));
+        }
         let order = |a: &(f64, u32), b: &(f64, u32)| b.0.total_cmp(&a.0).then_with(|| depth[a.1 as usize].cmp(&depth[b.1 as usize]));
-        // Only the best few are ever looked at; no need to sort the rest.
-        let keep = limit * 8;
         if scored.len() > keep {
             scored.select_nth_unstable_by(keep, order);
             scored.truncate(keep);
@@ -517,6 +535,48 @@ mod tests {
         assert!(idx.search(&query_words("unilecture"), &f, 10).is_empty());
         let cancelled = BuiltinIndex::build(&f, &AtomicBool::new(true));
         assert!(cancelled.is_empty());
+    }
+
+    /// The index must rank exactly like scoring every path, also when only
+    /// a parent directory matches and the result list is cut short.
+    #[test]
+    fn builtin_index_ranks_like_scoring_every_path() {
+        let d = tempfile::tempdir().unwrap();
+        let mut all = Vec::new();
+        for a in ["Rechnungen", "Archiv", "pre-2020", "x"] {
+            for b in ["2023", "Belege", "rest", "y"] {
+                for c in ["rechnung.pdf", "Re Mail.txt", "foto.jpg", "a/b/c/deep-re.md", "z.txt"] {
+                    let p = d.path().join(a).join(b).join(c);
+                    fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    fs::write(&p, "x").unwrap();
+                    all.push(p);
+                }
+            }
+        }
+        let f = filter(d.path());
+        let idx = BuiltinIndex::build(&f, &AtomicBool::new(false));
+        let mut paths: Vec<(String, Option<bool>)> = Vec::new();
+        for p in &all {
+            for anc in p.ancestors().take_while(|a| *a != d.path()) {
+                let s = anc.to_string_lossy().into_owned();
+                if !paths.iter().any(|(q, _)| *q == s) {
+                    paths.push((s, Some(anc.is_dir())));
+                }
+            }
+        }
+        for q in ["re", "r", "ch", "re pdf", "belege re"] {
+            let words = query_words(q);
+            for limit in [1, 3, 10, 40] {
+                let scores = |h: &[FileHit]| h.iter().map(|h| h.score).collect::<Vec<_>>();
+                let got = idx.search(&words, &f, limit);
+                let want = rank(paths.clone(), &words, &f, limit);
+                assert_eq!(scores(&got), scores(&want), "{q:?} limit {limit}");
+                assert!(
+                    got.iter()
+                        .all(|h| words.iter().all(|w| h.path.to_string_lossy().to_lowercase().contains(w.as_str())))
+                );
+            }
+        }
     }
 
     #[test]
