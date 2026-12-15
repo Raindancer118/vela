@@ -6,6 +6,17 @@
 title = "The logbook"
 lede = "Every tag we pushed, newest on top. vela started as a Spotlight clone on a Wednesday evening and was a whole desktop shell by Saturday afternoon."
 
+["1.0.0"]
+area = ["launcher", "pulse"]
+title = "1.0: instant and nearly idle"
+notes = [
+  "vela is complete: launcher, control center, Pulse, Quick Share and Drives are all there. 1.0 marks that, and makes it lighter.",
+  "The file index stores paths as a tree of names instead of half a million separate strings: 27 instead of 80 MiB on a large home, and a search from three letters takes 3 to 5 ms per keystroke instead of about 90.",
+  "Rebuilding the index runs at idle CPU and I/O priority, so it never slows down typing. Results follow after 25 ms instead of 80.",
+  "Pulse's background recorder reads each process's memory only every fifth round, new processes right away. Idle CPU of the daemon drops from 1.7 to about 1.1 %.",
+  "`cargo run --release --example perf` measures the recorder, the index and the search on your own machine.",
+]
+
 ["0.50.1"]
 area = ["panel", "quickshare"]
 title = "Screenshot previews in notifications"

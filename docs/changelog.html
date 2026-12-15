@@ -196,10 +196,10 @@ footer a { color: var(--ink-2); }
       <p class="lede">Every tag we pushed, newest on top. vela started as a Spotlight clone on a Wednesday evening and was a whole desktop shell by Saturday afternoon.</p>
     </div>
     <dl class="figures">
-      <div><dt>Tags</dt><dd>51</dd></div>
-      <div><dt>Days</dt><dd>35</dd></div>
-      <div><dt>Commits</dt><dd>176</dd></div>
-      <div><dt>Lines written</dt><dd>81 223</dd></div>
+      <div><dt>Tags</dt><dd>52</dd></div>
+      <div><dt>Days</dt><dd>77</dd></div>
+      <div><dt>Commits</dt><dd>180</dd></div>
+      <div><dt>Lines written</dt><dd>81 287</dd></div>
     </dl>
     <svg class="constellation" viewBox="0 0 340 200" aria-hidden="true">
       <path d="M12 113 L165 6 L212 41 L332 89 L262 180 L183 183 L111 179 Z"/>
@@ -209,9 +209,30 @@ footer a { color: var(--ink-2); }
     </svg>
   </header>
 
-  <nav class="days" aria-label="Days"><ol><li><a href="#d2026-11-03"><span>Tue</span> 3 Nov</a></li><li><a href="#d2026-11-01"><span>Sun</span> 1 Nov</a></li><li><a href="#d2026-10-03"><span>Sat</span> 3 Oct</a></li><li><a href="#d2026-10-01"><span>Thu</span> 1 Oct</a></li><li><a href="#d2026-09-30"><span>Wed</span> 30 Sep</a></li></ol></nav>
+  <nav class="days" aria-label="Days"><ol><li><a href="#d2026-12-15"><span>Tue</span> 15 Dec</a></li><li><a href="#d2026-11-03"><span>Tue</span> 3 Nov</a></li><li><a href="#d2026-11-01"><span>Sun</span> 1 Nov</a></li><li><a href="#d2026-10-03"><span>Sat</span> 3 Oct</a></li><li><a href="#d2026-10-01"><span>Thu</span> 1 Oct</a></li><li><a href="#d2026-09-30"><span>Wed</span> 30 Sep</a></li></ol></nav>
 
   <main class="timeline">
+    <section class="day" id="d2026-12-15" aria-labelledby="d2026-12-15-h">
+      <div class="day-head">
+        <h2 id="d2026-12-15-h"><span class="weekday">Tuesday</span><span class="date">15 Dec</span></h2>
+        <p><span>1 release</span> <span>+82 lines</span></p>
+      </div>
+      <ol class="releases">
+      <li class="release patch" id="v0.50.1" style="--m:0.435">
+        <span class="star" aria-hidden="true"></span>
+        <article>
+          <header>
+            <h3><a href="#v0.50.1">0.50.1</a></h3>
+            <time datetime="2026-12-15T10:25:44+01:00">10:25</time>
+            <ul class="areas" aria-label="Areas"><li style="--c:#b4a0f5">Control center</li><li style="--c:#5fd0b4">Quick Share</li></ul>
+          </header>
+          <p class="title">Screenshot previews in notifications</p>
+          <ul class="notes"><li>Notifications that send a plain file path as their picture, like Spectacle's screenshots, showed a bell instead of the preview. The path is now handed over as a file, so the screenshot appears.</li><li>Clearing notifications no longer asks for a negative pause on cards that are already being removed.</li><li>Quick Share's status lines land in the shell log as info instead of warnings, so real warnings stand out again.</li></ul>
+          <p class="meta">+82 lines · 9 files · 4 commits</p>
+        </article>
+      </li>
+      </ol>
+    </section>
     <section class="day" id="d2026-11-03" aria-labelledby="d2026-11-03-h">
       <div class="day-head">
         <h2 id="d2026-11-03-h"><span class="weekday">Tuesday</span><span class="date">3 Nov</span></h2>
@@ -918,7 +939,7 @@ footer a { color: var(--ink-2); }
   </main>
 
   <footer>
-    <span>0.2.0 → 0.50.0, as of 3 November 2026. Star size follows the lines a release added.</span>
+    <span>0.2.0 → 0.50.1, as of 15 December 2026. Star size follows the lines a release added.</span>
     <span>Built from the git tags by <code>scripts/changelog.py</code> · <a href="https://github.com/Raindancer118/vela/releases">Releases on GitHub</a></span>
   </footer>
 </div>
