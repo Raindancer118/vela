@@ -6,6 +6,15 @@
 title = "The logbook"
 lede = "Every tag we pushed, newest on top. vela started as a Spotlight clone on a Wednesday evening and was a whole desktop shell by Saturday afternoon."
 
+["0.50.1"]
+area = ["panel", "quickshare"]
+title = "Screenshot previews in notifications"
+notes = [
+  "Notifications that send a plain file path as their picture, like Spectacle's screenshots, showed a bell instead of the preview. The path is now handed over as a file, so the screenshot appears.",
+  "Clearing notifications no longer asks for a negative pause on cards that are already being removed.",
+  "Quick Share's status lines land in the shell log as info instead of warnings, so real warnings stand out again.",
+]
+
 ["0.50.0"]
 area = ["drives", "install"]
 title = "Drives: sticks, cards and images"
