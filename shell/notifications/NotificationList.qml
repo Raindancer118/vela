@@ -18,13 +18,13 @@ ColumnLayout {
         if (clearing.length > 0 || Notifications.count === 0)
             return;
         clearing = Notifications.list;
-        const steps = Math.min(Notifications.apps.length, Theme.anim.staggerMaxSteps) - 1;
+        const steps = Math.max(0, Math.min(Notifications.apps.length, Theme.anim.staggerMaxSteps) - 1);
         clearTimer.interval = Theme.anim.normal + steps * Theme.anim.stagger;
         clearTimer.restart();
     }
 
     function leaveDelay(index: int): int {
-        return Math.min(index, Theme.anim.staggerMaxSteps - 1) * Theme.anim.stagger;
+        return Notifications.staggerDelay(index, Theme.anim.stagger, Theme.anim.staggerMaxSteps);
     }
 
     spacing: Theme.spacing.sm
