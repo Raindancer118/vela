@@ -214,6 +214,8 @@ pub struct Sample {
 
 struct PrevProc {
     start: u64,
+    /// `Sampler::clock` when this was read.
+    at: f64,
     ticks: u64,
     read: u64,
     write: u64,
@@ -223,6 +225,9 @@ struct PrevProc {
 
 /// The light sampler reads each process's status every this many ticks.
 const STATUS_EVERY: u64 = 5;
+/// The light sampler reads a kernel thread's stat every this many ticks and
+/// shows the last reading in between. A third of all pids are kernel threads.
+const KERNEL_EVERY: u64 = 5;
 
 struct Static {
     start: u64,
@@ -236,6 +241,8 @@ struct Static {
     /// fds that point at /dev/dri nodes, and the cards behind them.
     drm_fds: Vec<(String, String)>,
     drm_tick: u64,
+    /// Light sampler: the last reading of a kernel thread.
+    last: Option<ProcSample>,
 }
 
 /// nvidia-smi runs on its own thread (it takes ~100 ms) and only while the
@@ -249,6 +256,8 @@ pub struct Sampler {
     proc_root: PathBuf,
     sys_root: PathBuf,
     tick: u64,
+    /// Seconds summed over the `dt` of all ticks.
+    clock: f64,
     last: Option<Instant>,
     prev_stat: Option<procfs::Stat>,
     prev_vm: HashMap<String, u64>,
@@ -294,6 +303,7 @@ impl Sampler {
             proc_root: proc_root.into(),
             sys_root: sys_root.into(),
             tick: 0,
+            clock: 0.0,
             last: None,
             prev_stat: None,
             prev_vm: HashMap::new(),
@@ -641,10 +651,23 @@ impl Sampler {
         let mut out = Vec::with_capacity(512);
         let mut seen = HashSet::new();
         let mut next_prev = HashMap::with_capacity(self.prev_procs.len());
+        self.clock += dt;
         for e in rd.flatten() {
             let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
                 continue;
             };
+            // Kernel threads between their reads: the pid is still listed,
+            // so it lives. A pid reused in between shows up on the next read.
+            if self.light
+                && (self.tick + pid as u64) % KERNEL_EVERY != 0
+                && let Some(last) = self.statics.get(&pid).and_then(|s| s.last.as_ref())
+                && let Some(prev) = self.prev_procs.remove(&pid)
+            {
+                out.push(last.clone());
+                seen.insert(pid);
+                next_prev.insert(pid, prev);
+                continue;
+            }
             let base = e.path();
             let Some(st) = std::fs::read_to_string(base.join("stat")).ok().and_then(|t| procfs::parse_pid_stat(&t)) else {
                 continue;
@@ -678,6 +701,7 @@ impl Sampler {
                         drm_fds: Vec::new(),
                         // New processes get their fds looked at on the next tick.
                         drm_tick: 0,
+                        last: None,
                     },
                 );
             }
@@ -687,7 +711,8 @@ impl Sampler {
                 if read_status {
                     s.mem = procfs::parse_status_mem(&status);
                 }
-                if tick - s.cgroup_tick >= 10 {
+                // A kernel thread never execs or moves.
+                if !kernel && tick - s.cgroup_tick >= 10 {
                     s.cgroup = procfs::parse_cgroup(&std::fs::read_to_string(base.join("cgroup")).unwrap_or_default());
                     s.cgroup_tick = tick;
                     // Exec replaces the program.
@@ -724,7 +749,8 @@ impl Sampler {
             }
             let prev = self.prev_procs.get(&pid).filter(|p| p.start == st.start_ticks);
             let (cpu, rbps, wbps, gpu) = match prev {
-                Some(p) if dt > 0.0 => {
+                Some(p) if self.clock - p.at > 0.0 => {
+                    let dt = self.clock - p.at;
                     let gpu: f64 = gpu_ns
                         .iter()
                         .map(|(dev, ns)| ns.saturating_sub(p.gpu_ns.get(dev).copied().unwrap_or(*ns)) as f64 / (dt * 1e9) * 100.0)
@@ -741,7 +767,7 @@ impl Sampler {
             let mut gpus: Vec<String> = s.drm_fds.iter().map(|(_, c)| c.clone()).collect();
             gpus.sort();
             gpus.dedup();
-            out.push(ProcSample {
+            let sample = ProcSample {
                 pid,
                 ppid: st.ppid,
                 comm: st.comm.clone(),
@@ -764,11 +790,19 @@ impl Sampler {
                 cmdline: s.cmdline.clone(),
                 cgroup: s.cgroup.clone(),
                 kernel,
-            });
+            };
+            if self.light
+                && kernel
+                && let Some(s) = self.statics.get_mut(&pid)
+            {
+                s.last = Some(sample.clone());
+            }
+            out.push(sample);
             next_prev.insert(
                 pid,
                 PrevProc {
                     start: st.start_ticks,
+                    at: self.clock,
                     ticks,
                     read,
                     write,
@@ -941,6 +975,52 @@ mod tests {
         let seen: Vec<u64> = (0..STATUS_EVERY).map(|_| mem(&mut light)).collect();
         assert!(seen.contains(&(204 * 1024)));
         assert!(seen.iter().filter(|m| **m == 104 * 1024).count() >= 1);
+    }
+
+    /// A fake kernel thread (child of kthreadd) with `utime` clock ticks.
+    fn fake_kthread(dir: &Path, pid: i32, utime: u64) {
+        let d = dir.join(pid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        let mut f = vec!["0".to_owned(); 50];
+        f[0] = "S".into();
+        f[1] = "2".into(); // ppid: kthreadd
+        f[11] = utime.to_string();
+        f[17] = "1".into(); // threads
+        f[19] = "77".into(); // start time
+        std::fs::write(d.join("stat"), format!("{pid} (kworker/0:1) {}", f.join(" "))).unwrap();
+    }
+
+    #[test]
+    fn light_sampler_reads_kernel_threads_staggered() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_kthread(dir.path(), 7, 0);
+        let mut light = Sampler::light();
+        light.proc_root = dir.path().into();
+        let cpu = |s: &mut Sampler| {
+            s.tick += 1;
+            let p = s.sample_procs(1.0, 0);
+            assert_eq!(p.len(), 1);
+            assert!(p[0].kernel && p[0].comm == "kworker/0:1");
+            p[0].cpu
+        };
+        // Tick 1: new, read right away.
+        assert_eq!(cpu(&mut light), 0.0);
+        // Two seconds of CPU by tick 3, the first tick with (tick + pid) % KERNEL_EVERY == 0.
+        fake_kthread(dir.path(), 7, (2.0 * light.clk) as u64);
+        let seen: Vec<f64> = (0..KERNEL_EVERY).map(|_| cpu(&mut light)).collect();
+        // Tick 2 shows the last reading, tick 3 averages over both ticks since it.
+        assert_eq!(seen, vec![0.0, 100.0, 100.0, 100.0, 100.0]);
+        // A vanished kernel thread is gone on its next read.
+        std::fs::remove_dir_all(dir.path().join("7")).unwrap();
+        light.tick += 1;
+        assert!(light.sample_procs(1.0, 0).is_empty());
+        // The full sampler (Pulse window) reads every tick.
+        fake_kthread(dir.path(), 7, 0);
+        let mut full = Sampler::new(dir.path(), Path::new("/sys"));
+        full.sample_procs(1.0, 0);
+        fake_kthread(dir.path(), 7, light.clk as u64);
+        full.tick += 1;
+        assert_eq!(full.sample_procs(1.0, 0)[0].cpu, 100.0);
     }
 
     #[test]
