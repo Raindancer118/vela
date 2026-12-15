@@ -321,6 +321,8 @@ fn start_index_build(shared: &Arc<FileShared>, filter: FileFilter, roots: Vec<(P
     std::thread::Builder::new()
         .name("vela-index".into())
         .spawn(move || {
+            // Rebuilds start when the launcher opens; typing must not wait for them.
+            crate::pulse::actions::idle_current_thread();
             let builtin_filter = FileFilter {
                 roots: roots.iter().filter(|(_, b)| *b == RootBackend::Builtin).map(|(r, _)| r.clone()).collect(),
                 ..filter.clone()

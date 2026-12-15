@@ -338,6 +338,15 @@ fn set_ioprio(tid: i32, class: libc::c_int, data: libc::c_int) -> bool {
     unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, tid, (class << IOPRIO_CLASS_SHIFT) | data) == 0 }
 }
 
+/// Puts the calling thread on idle CPU and I/O scheduling, for background
+/// work that must never delay what the user is doing.
+pub fn idle_current_thread() {
+    let param = libc::sched_param { sched_priority: 0 };
+    // SAFETY: id 0 is the calling thread; param outlives the call.
+    unsafe { libc::sched_setscheduler(0, libc::SCHED_IDLE, &param) };
+    set_ioprio(0, 3, 0);
+}
+
 /// Efficiency mode (like Windows 11's): the app only gets CPU and disk
 /// time nobody else wants. App units get it from systemd (CPUWeight=idle);
 /// every thread is also reniced to 19 with idle I/O priority.
@@ -609,5 +618,18 @@ mod tests {
         let mut child = child;
         let _ = child.wait();
         assert!(wait_gone(&[pid], Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn idle_current_thread_only_affects_that_thread() {
+        let inside = std::thread::spawn(|| {
+            idle_current_thread();
+            // SAFETY: plain query of the calling thread.
+            (unsafe { libc::sched_getscheduler(0) }, ioprio_class(0))
+        })
+        .join()
+        .unwrap();
+        assert_eq!(inside, (libc::SCHED_IDLE, Some(3)));
+        assert_ne!(unsafe { libc::sched_getscheduler(0) }, libc::SCHED_IDLE);
     }
 }
