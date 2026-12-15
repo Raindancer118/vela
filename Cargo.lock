@@ -2224,6 +2224,7 @@ dependencies = [
  "libc",
  "log",
  "mdns-sd",
+ "memchr",
  "nucleo-matcher",
  "p256",
  "prost",

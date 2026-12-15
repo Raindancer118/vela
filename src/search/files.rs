@@ -10,7 +10,6 @@ use crate::paths;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -88,11 +87,12 @@ fn basename(path: &str) -> &str {
 
 /// Relevance of a path that is known to contain every query word.
 pub fn score_path(path: &str, words: &[String]) -> f64 {
-    let name = basename(path).to_lowercase();
-    let stem = name.rsplit_once('.').map(|(s, _)| s).filter(|s| !s.is_empty()).unwrap_or(&name);
-    let name_words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let joined = words.join(" ");
+    score_name(&basename(path).to_lowercase(), path.matches('/').count(), words, &words.join(" "))
+}
 
+/// The same from the lowercased file name and the number of '/' in the path.
+fn score_name(name: &str, depth: usize, words: &[String], joined: &str) -> f64 {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).filter(|s| !s.is_empty()).unwrap_or(name);
     let mut score = 0.0;
     let in_name = words.iter().filter(|w| name.contains(w.as_str())).count();
     score += 60.0 * in_name as f64 / words.len().max(1) as f64;
@@ -102,17 +102,23 @@ pub fn score_path(path: &str, words: &[String]) -> f64 {
     for w in words {
         if name.starts_with(w.as_str()) {
             score += 15.0;
-        } else if name_words.iter().any(|nw| nw.starts_with(w.as_str())) {
+        } else if name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|nw| !nw.is_empty() && nw.starts_with(w.as_str()))
+        {
             score += 10.0;
         }
     }
     // "lecture notes" == "Lecture Notes.pdf" / "lecture_notes.md"
-    let normalized_stem: String = stem.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
-    if normalized_stem.split_whitespace().collect::<Vec<_>>().join(" ") == joined || stem == joined {
+    if stem == joined
+        || stem
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .eq(words.iter().map(String::as_str))
+    {
         score += 80.0;
     }
-    let depth = path.matches('/').count() as f64;
-    score - depth.min(20.0)
+    score - (depth as f64).min(20.0)
 }
 
 /// Filters candidates, ranks them and verifies the best ones still exist.
@@ -123,12 +129,15 @@ pub fn rank(candidates: impl IntoIterator<Item = (String, Option<bool>)>, words:
         .map(|(p, d)| (score_path(&p, words), p, d))
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())));
+    verify(scored.into_iter().take(limit * 4), filter, limit)
+}
 
+/// Stats only a bounded number of top candidates: plocate results can be
+/// stale, and the index may predate a deletion.
+fn verify(top: impl Iterator<Item = (f64, String, Option<bool>)>, filter: &FileFilter, limit: usize) -> Vec<FileHit> {
     let week_ago = SystemTime::now() - Duration::from_secs(7 * 86_400);
     let mut hits = Vec::with_capacity(limit);
-    // Stat only a bounded number of top candidates: plocate results can be
-    // stale, and the index may predate a deletion.
-    for (score, path, is_dir) in scored.into_iter().take(limit * 4) {
+    for (score, path, is_dir) in top {
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         let is_dir = is_dir.unwrap_or(meta.is_dir());
         if is_dir && !filter.include_directories {
@@ -148,108 +157,195 @@ pub fn rank(candidates: impl IntoIterator<Item = (String, Option<bool>)>, words:
 
 // ---------------------------------------------------------------- built-in
 
+/// One file or directory of the built-in index. The path is the chain of
+/// names up to a root; parents always come before their children.
+#[derive(Debug, Clone, Copy)]
+struct Node {
+    parent: u32,
+    name: u32,
+    lower: u32,
+    name_len: u16,
+    is_dir: bool,
+}
+
+const NO_PARENT: u32 = u32::MAX;
+/// Mask bit for subtrees of roots the search did not ask for; the bits below are query words.
+const OTHER_ROOT: u32 = 1 << 31;
+/// Separates names in the lowercase arena, so a word without '/' can never
+/// match across two names.
+const SEP: u8 = b'/';
+
+/// Every path under the roots as a tree of names: about a fifth of the
+/// memory of full paths, and a search only scans the names once.
 #[derive(Debug, Default)]
 pub struct BuiltinIndex {
-    /// (path, is_dir)
-    entries: Vec<(Box<str>, bool)>,
+    nodes: Vec<Node>,
+    names: String,
+    lower: Vec<u8>,
     pub built_at: Option<Instant>,
     pub filter: Option<FileFilter>,
 }
 
 impl BuiltinIndex {
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.nodes.iter().filter(|n| n.parent != NO_PARENT).count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
     }
 
-    /// Walks all roots in parallel. Other file systems (network mounts,
-    /// FUSE) are not descended into.
+    fn push(&mut self, parent: u32, name: &str, is_dir: bool) -> u32 {
+        let lower_name = name.to_lowercase();
+        let node = Node {
+            parent,
+            name: self.names.len() as u32,
+            lower: self.lower.len() as u32,
+            name_len: name.len().min(u16::MAX as usize) as u16,
+            is_dir,
+        };
+        self.names.push_str(name);
+        self.lower.extend_from_slice(lower_name.as_bytes());
+        self.lower.push(SEP);
+        self.nodes.push(node);
+        (self.nodes.len() - 1) as u32
+    }
+
+    fn name(&self, n: &Node) -> &str {
+        &self.names[n.name as usize..n.name as usize + n.name_len as usize]
+    }
+
+    /// Full path of node `i`.
+    fn path(&self, i: u32) -> String {
+        let mut chain = Vec::with_capacity(16);
+        let mut cur = i;
+        while cur != NO_PARENT {
+            let n = &self.nodes[cur as usize];
+            chain.push(self.name(n));
+            cur = n.parent;
+        }
+        let mut out = String::with_capacity(chain.iter().map(|s| s.len() + 1).sum());
+        for (k, part) in chain.iter().rev().enumerate() {
+            if k > 0 && !out.ends_with('/') {
+                out.push('/');
+            }
+            out.push_str(part);
+        }
+        out
+    }
+
+    /// Walks all roots depth-first. Other file systems (network mounts,
+    /// FUSE) are not descended into, symlinks are not followed.
     pub fn build(filter: &FileFilter, cancel: &AtomicBool) -> BuiltinIndex {
-        let collected: Mutex<Vec<(Box<str>, bool)>> = Mutex::new(Vec::new());
-        for root in &filter.roots {
-            if !root.is_dir() {
+        use std::os::unix::fs::MetadataExt;
+        let mut idx = BuiltinIndex::default();
+        let mut entries = 0usize;
+        'roots: for root in &filter.roots {
+            let Ok(meta) = std::fs::metadata(root) else { continue };
+            if !meta.is_dir() {
                 continue;
             }
-            let f = filter.clone();
-            let walker = ignore::WalkBuilder::new(root)
-                .hidden(!filter.include_hidden)
-                .ignore(false)
-                .git_ignore(false)
-                .git_global(false)
-                .git_exclude(false)
-                .parents(false)
-                .follow_links(false)
-                .same_file_system(true)
-                .filter_entry(move |e| e.depth() == 0 || !f.exclude.iter().any(|x| e.file_name() == x.as_str()))
-                .build_parallel();
-            walker.run(|| {
-                let mut sink = Sink {
-                    local: Vec::with_capacity(4096),
-                    all: &collected,
-                };
-                Box::new(move |res| {
-                    if cancel.load(Ordering::Relaxed) {
-                        return ignore::WalkState::Quit;
+            let dev = meta.dev();
+            let root_node = idx.push(NO_PARENT, &root.to_string_lossy(), true);
+            let mut stack = vec![(root_node, root.clone())];
+            while let Some((node, dir)) = stack.pop() {
+                if cancel.load(Ordering::Relaxed) {
+                    break 'roots;
+                }
+                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                for e in rd.flatten() {
+                    let file_name = e.file_name();
+                    let Some(name) = file_name.to_str() else { continue };
+                    if filter.excluded_name(name) {
+                        continue;
                     }
-                    let Ok(entry) = res else { return ignore::WalkState::Continue };
-                    if entry.depth() == 0 {
-                        return ignore::WalkState::Continue;
+                    let Ok(ft) = e.file_type() else { continue };
+                    let is_dir = ft.is_dir() && e.metadata().is_ok_and(|m| m.dev() == dev);
+                    // A mount point of another file system stays findable, just not its contents.
+                    let child = idx.push(node, name, ft.is_dir());
+                    entries += 1;
+                    if entries >= MAX_INDEX_ENTRIES {
+                        break 'roots;
                     }
-                    let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-                    if let Some(p) = entry.path().to_str() {
-                        sink.local.push((p.into(), is_dir));
+                    if is_dir {
+                        stack.push((child, e.path()));
                     }
-                    if sink.local.len() >= 4096 && !sink.flush() {
-                        return ignore::WalkState::Quit;
-                    }
-                    ignore::WalkState::Continue
-                })
-            });
+                }
+            }
         }
-        let mut entries = collected.into_inner().unwrap_or_else(|e| e.into_inner());
-        entries.truncate(MAX_INDEX_ENTRIES);
-        BuiltinIndex {
-            entries,
-            built_at: Some(Instant::now()),
-            filter: Some(filter.clone()),
-        }
+        idx.nodes.shrink_to_fit();
+        idx.names.shrink_to_fit();
+        idx.lower.shrink_to_fit();
+        idx.built_at = Some(Instant::now());
+        idx.filter = Some(filter.clone());
+        idx
+    }
+
+    fn lower_name(&self, n: &Node, next: Option<&Node>) -> &str {
+        let end = next.map_or(self.lower.len(), |m| m.lower as usize) - 1;
+        std::str::from_utf8(&self.lower[n.lower as usize..end]).unwrap_or("")
     }
 
     pub fn search(&self, words: &[String], filter: &FileFilter, limit: usize) -> Vec<FileHit> {
         if words.is_empty() {
             return Vec::new();
         }
-        let candidates = self
-            .entries
-            .iter()
-            .filter(|(p, _)| words.iter().all(|w| contains_ci(p, w)))
-            .take(50_000)
-            .map(|(p, d)| (p.to_string(), Some(*d)));
-        rank(candidates, words, filter, limit)
-    }
-}
-
-/// Per-thread buffer of the parallel walk; flushed in chunks and on drop.
-struct Sink<'a> {
-    local: Vec<(Box<str>, bool)>,
-    all: &'a Mutex<Vec<(Box<str>, bool)>>,
-}
-
-impl Sink<'_> {
-    /// Returns false once the index is full.
-    fn flush(&mut self) -> bool {
-        let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
-        all.append(&mut self.local);
-        all.len() < MAX_INDEX_ENTRIES
-    }
-}
-
-impl Drop for Sink<'_> {
-    fn drop(&mut self) {
-        self.flush();
+        // Words with a '/' span names; they are checked on the full path.
+        let (spanning, plain): (Vec<&String>, Vec<&String>) = words.iter().take(OTHER_ROOT.trailing_zeros() as usize).partition(|w| w.contains('/'));
+        let full: u32 = (1u32 << plain.len()) - 1;
+        let mut mask = vec![0u32; self.nodes.len()];
+        for (bit, w) in plain.iter().enumerate() {
+            let finder = memchr::memmem::Finder::new(w.as_bytes());
+            // Hits come in arena order, so does the node they fall into.
+            let mut node = 0usize;
+            for pos in finder.find_iter(&self.lower) {
+                let pos = pos as u32;
+                while node + 1 < self.nodes.len() && self.nodes[node + 1].lower <= pos {
+                    node += 1;
+                }
+                mask[node] |= 1 << bit;
+            }
+        }
+        // Depth = number of '/' in the path, for the score.
+        let mut depth = vec![0u16; self.nodes.len()];
+        let joined = words.join(" ");
+        let mut scored: Vec<(f64, u32)> = Vec::new();
+        for i in 0..self.nodes.len() {
+            let n = &self.nodes[i];
+            if n.parent == NO_PARENT {
+                // Only the roots the caller asked for.
+                if !filter.roots.iter().any(|r| r.as_os_str() == self.name(n)) {
+                    mask[i] |= OTHER_ROOT;
+                }
+                depth[i] = self.name(n).trim_end_matches('/').matches('/').count() as u16;
+                continue;
+            }
+            let p = n.parent as usize;
+            mask[i] |= mask[p];
+            depth[i] = depth[p] + 1;
+            if mask[i] & (full | OTHER_ROOT) != full {
+                continue;
+            }
+            if !spanning.is_empty() && !spanning.iter().all(|w| contains_ci(&self.path(i as u32), w)) {
+                continue;
+            }
+            let name = self.lower_name(n, self.nodes.get(i + 1));
+            scored.push((score_name(name, depth[i] as usize, words, &joined), i as u32));
+        }
+        let order = |a: &(f64, u32), b: &(f64, u32)| b.0.total_cmp(&a.0).then_with(|| depth[a.1 as usize].cmp(&depth[b.1 as usize]));
+        // Only the best few are ever looked at; no need to sort the rest.
+        let keep = limit * 8;
+        if scored.len() > keep {
+            scored.select_nth_unstable_by(keep, order);
+            scored.truncate(keep);
+        }
+        scored.sort_by(order);
+        let top = scored
+            .into_iter()
+            .map(|(score, i)| (score, self.path(i), Some(self.nodes[i as usize].is_dir)))
+            .filter(|(_, p, _)| filter.accepts(p) && words.iter().all(|w| contains_ci(p, w)))
+            .take(limit * 4);
+        verify(top, filter, limit)
     }
 }
 
@@ -401,6 +497,38 @@ mod tests {
         let w = query_words("lecture notes");
         assert!(score_path("/a/Uni/Lecture Notes.pdf", &w) > score_path("/a/Uni/lecture/notes.md", &w));
         assert!(score_path("/a/Uni/lecture_notes.md", &w) > score_path("/a/Uni/Crypto/rsa-lecture-notes-week3.pdf", &w));
+    }
+
+    #[test]
+    fn builtin_index_matches_words_across_names_and_slashes() {
+        let d = tree();
+        let f = filter(d.path());
+        let idx = BuiltinIndex::build(&f, &AtomicBool::new(false));
+        // Roots are not entries; hidden and excluded names are left out.
+        assert_eq!(idx.len(), 10);
+        // One word in a directory name, one in the file name.
+        let hits = rel(d.path(), &idx.search(&query_words("crypto week3"), &f, 10));
+        assert_eq!(hits, vec!["Uni/Crypto/rsa-lecture-notes-week3.pdf"]);
+        // A word with a slash spans two names.
+        let hits = rel(d.path(), &idx.search(&query_words("uni/lecture"), &f, 10));
+        assert!(hits.contains(&"Uni/lecture/notes.md".to_string()) && hits.contains(&"Uni/Lecture Notes.pdf".to_string()));
+        assert!(!hits.iter().any(|h| h.contains("Crypto")));
+        // A word never matches across the end of one name and the start of the next.
+        assert!(idx.search(&query_words("unilecture"), &f, 10).is_empty());
+        let cancelled = BuiltinIndex::build(&f, &AtomicBool::new(true));
+        assert!(cancelled.is_empty());
+    }
+
+    #[test]
+    fn builtin_index_searches_only_the_asked_root() {
+        let (a, b) = (tree(), tree());
+        let mut both = filter(a.path());
+        both.roots.push(b.path().to_path_buf());
+        let idx = BuiltinIndex::build(&both, &AtomicBool::new(false));
+        let only_b = filter(b.path());
+        let hits = idx.search(&query_words("notes"), &only_b, 10);
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|h| h.path.starts_with(b.path())));
     }
 
     #[test]
