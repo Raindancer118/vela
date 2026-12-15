@@ -713,7 +713,7 @@ impl Default for Search {
             include_hidden: false,
             include_directories: true,
             min_file_query_len: 2,
-            debounce_ms: 80,
+            debounce_ms: 25,
             index_interval_minutes: 30,
         }
     }
