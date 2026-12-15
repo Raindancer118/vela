@@ -35,6 +35,16 @@ Singleton {
         return n.appName || (isClaude(n) ? "Claude Code" : I18n.tr("Unknown"));
     }
 
+    // A bare path would be looked up as an icon name and fail to load.
+    function imageUrl(image: string): string {
+        return image.startsWith("/") ? encodeURI("file://" + image) : image;
+    }
+
+    // Delegates being removed report index -1.
+    function staggerDelay(index: int, step: int, maxSteps: int): int {
+        return Math.max(0, Math.min(index, maxSteps - 1)) * step;
+    }
+
     function timeOf(n: Notification): real {
         return times[n.id] ?? now;
     }

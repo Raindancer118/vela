@@ -23,7 +23,7 @@ Item {
         if (root.claude)
             return Qt.resolvedUrl("../assets/claude.svg");
         if (n.image !== "")
-            return n.image;
+            return Notifications.imageUrl(n.image);
         const icon = n.appIcon;
         if (icon.startsWith("/"))
             return "file://" + icon;
