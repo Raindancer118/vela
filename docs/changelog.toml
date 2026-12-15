@@ -6,6 +6,15 @@
 title = "The logbook"
 lede = "Every tag we pushed, newest on top. vela started as a Spotlight clone on a Wednesday evening and was a whole desktop shell by Saturday afternoon."
 
+["1.0.1"]
+area = ["launcher", "pulse"]
+title = "Two letters are enough"
+notes = [
+  "Short queries no longer score every file below a matching folder one by one: \"re\" on a home with 520k files takes 18 instead of 47 ms.",
+  "Pulse's background recorder reads kernel threads every fifth round and keeps the last reading in between; their CPU is averaged over the real gap. The recorder needs a third less CPU.",
+  "Against 0.50.1, freshly started and idle: about 22 % less CPU and 27 % less memory (RAM and swap together), peak memory 35 % lower.",
+]
+
 ["1.0.0"]
 area = ["launcher", "pulse"]
 title = "1.0: instant and nearly idle"
