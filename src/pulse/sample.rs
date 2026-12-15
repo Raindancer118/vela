@@ -221,6 +221,9 @@ struct PrevProc {
     gpu_ns: HashMap<String, u64>,
 }
 
+/// The light sampler reads each process's status every this many ticks.
+const STATUS_EVERY: u64 = 5;
+
 struct Static {
     start: u64,
     exe: String,
@@ -228,6 +231,8 @@ struct Static {
     cgroup: String,
     cgroup_tick: u64,
     uid: u32,
+    /// Last read of /proc/<pid>/status.
+    mem: procfs::StatusMem,
     /// fds that point at /dev/dri nodes, and the cards behind them.
     drm_fds: Vec<(String, String)>,
     drm_tick: u64,
@@ -646,16 +651,16 @@ impl Sampler {
             };
             seen.insert(pid);
             let kernel = st.flags & procfs::PF_KTHREAD != 0 || st.ppid == 2 || pid == 2;
-            let status = if kernel {
-                String::new()
-            } else {
-                std::fs::read_to_string(base.join("status")).unwrap_or_default()
-            };
-            let kv = procfs::parse_kv(&status);
-            let g = |k: &str| kv.get(k).copied().unwrap_or(0);
-
             // Static info, refreshed when the pid was reused or now and then.
             let stale = self.statics.get(&pid).is_none_or(|s| s.start != st.start_ticks);
+            // status is the most expensive file here; memory for the
+            // recorder's leak check is fine a few ticks old.
+            let read_status = !kernel && (stale || !self.light || (self.tick + pid as u64) % STATUS_EVERY == 0);
+            let status = if read_status {
+                std::fs::read_to_string(base.join("status")).unwrap_or_default()
+            } else {
+                String::new()
+            };
             if stale {
                 let uid = procfs::status_uid(&status).unwrap_or(0);
                 self.statics.insert(
@@ -669,6 +674,7 @@ impl Sampler {
                         cgroup: procfs::parse_cgroup(&std::fs::read_to_string(base.join("cgroup")).unwrap_or_default()),
                         cgroup_tick: self.tick,
                         uid,
+                        mem: procfs::StatusMem::default(),
                         drm_fds: Vec::new(),
                         // New processes get their fds looked at on the next tick.
                         drm_tick: 0,
@@ -678,6 +684,9 @@ impl Sampler {
             let tick = self.tick;
             let own = self.statics.get(&pid).is_some_and(|s| s.uid == self.uid);
             if let Some(s) = self.statics.get_mut(&pid) {
+                if read_status {
+                    s.mem = procfs::parse_status_mem(&status);
+                }
                 if tick - s.cgroup_tick >= 10 {
                     s.cgroup = procfs::parse_cgroup(&std::fs::read_to_string(base.join("cgroup")).unwrap_or_default());
                     s.cgroup_tick = tick;
@@ -738,9 +747,9 @@ impl Sampler {
                 comm: st.comm.clone(),
                 state: st.state,
                 cpu,
-                mem: g("RssAnon") + g("RssShmem"),
-                rss: g("VmRSS").max(st.rss_pages * self.page),
-                swap: g("VmSwap"),
+                mem: s.mem.rss_anon + s.mem.rss_shmem,
+                rss: s.mem.vm_rss.max(st.rss_pages * self.page),
+                swap: s.mem.vm_swap,
                 threads: st.threads,
                 nice: st.nice,
                 read_bps: rbps,
@@ -885,5 +894,66 @@ mod tests {
         if std::fs::read_to_string("/proc/2/comm").is_ok_and(|c| c.trim() == "kthreadd") {
             assert!(second.procs.iter().any(|p| p.kernel));
         }
+    }
+
+    /// A fake /proc with one process whose status says `anon_kb` RssAnon.
+    fn fake_proc(dir: &Path, pid: i32, anon_kb: u64) {
+        let d = dir.join(pid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        let mut f: Vec<String> = std::fs::read_to_string("/proc/self/stat")
+            .unwrap()
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        f[1] = "1".into(); // ppid
+        std::fs::write(d.join("stat"), format!("{pid} (fake) {}", f.join(" "))).unwrap();
+        std::fs::write(
+            d.join("status"),
+            format!(
+                "Name:\tfake\nUid:\t{0}\t{0}\t{0}\t{0}\nVmRSS:\t {1} kB\nRssAnon:\t {1} kB\nRssShmem:\t 4 kB\nVmSwap:\t 8 kB\n",
+                my_uid(),
+                anon_kb
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn light_sampler_reads_status_staggered() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_proc(dir.path(), 5, 100);
+        let mut light = Sampler::light();
+        light.proc_root = dir.path().into();
+        let mut full = Sampler::new(dir.path(), Path::new("/sys"));
+        let mem = |s: &mut Sampler| {
+            s.tick += 1;
+            s.sample_procs(1.0, 0)[0].mem
+        };
+        // New processes are read right away, swap and shmem included.
+        assert_eq!(mem(&mut light), 104 * 1024);
+        assert_eq!(full.sample_procs(1.0, 0)[0].swap, 8 * 1024);
+        fake_proc(dir.path(), 5, 200);
+        assert_eq!(mem(&mut full), 204 * 1024);
+        // The light sampler catches up within STATUS_EVERY ticks, not every tick.
+        let seen: Vec<u64> = (0..STATUS_EVERY).map(|_| mem(&mut light)).collect();
+        assert!(seen.contains(&(204 * 1024)));
+        assert!(seen.iter().filter(|m| **m == 104 * 1024).count() >= 1);
+    }
+
+    #[test]
+    fn status_memory_is_parsed_without_a_map() {
+        let m = procfs::parse_status_mem("Name:\tx\nVmRSS:\t   300 kB\nRssAnon:\t 200 kB\nRssShmem:\t 10 kB\nVmSwap:\t 1 kB\n");
+        assert_eq!(
+            m,
+            procfs::StatusMem {
+                vm_rss: 300 * 1024,
+                rss_anon: 200 * 1024,
+                rss_shmem: 10 * 1024,
+                vm_swap: 1024
+            }
+        );
     }
 }

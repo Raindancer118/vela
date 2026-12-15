@@ -109,6 +109,35 @@ pub fn parse_kv(text: &str) -> BTreeMap<String, u64> {
         .collect()
 }
 
+/// The memory lines of /proc/<pid>/status, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusMem {
+    pub vm_rss: u64,
+    pub rss_anon: u64,
+    pub rss_shmem: u64,
+    pub vm_swap: u64,
+}
+
+/// Like `parse_kv` for just these four, without building a map: it runs
+/// for every process on every tick.
+pub fn parse_status_mem(text: &str) -> StatusMem {
+    let mut m = StatusMem::default();
+    for l in text.lines() {
+        let Some((k, v)) = l.split_once(':') else { continue };
+        let slot = match k {
+            "VmRSS" => &mut m.vm_rss,
+            "RssAnon" => &mut m.rss_anon,
+            "RssShmem" => &mut m.rss_shmem,
+            "VmSwap" => &mut m.vm_swap,
+            _ => continue,
+        };
+        let mut parts = v.split_whitespace();
+        let n: u64 = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        *slot = if parts.next() == Some("kB") { n * 1024 } else { n };
+    }
+    m
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemInfo {
     pub total: u64,
