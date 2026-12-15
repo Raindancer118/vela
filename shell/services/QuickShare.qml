@@ -472,7 +472,8 @@ Singleton {
             onRead: line => root.apply(line)
         }
         stderr: SplitParser {
-            onRead: line => console.warn("quickshare:", line)
+            // env_logger writes every level to stderr; only real problems are warnings.
+            onRead: line => /^\[\S+ (INFO|DEBUG|TRACE) /.test(line) ? console.info("quickshare:", line) : console.warn("quickshare:", line)
         }
         onExited: code => {
             root.reset();
