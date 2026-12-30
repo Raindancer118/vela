@@ -257,7 +257,7 @@ pub fn power(sys: &Path) -> Power {
             .map(|s| s as u64);
         p.batteries.push(Battery {
             name: dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            percent: read_u64(&dir.join("capacity")).map_or_else(|| if full > 0.0 { energy / full * 100.0 } else { 0.0 }, |c| c as f64),
+            percent: read_u64(&dir.join("capacity")).map_or(if full > 0.0 { energy / full * 100.0 } else { 0.0 }, |c| c as f64),
             status,
             watts,
             energy_wh: energy,
