@@ -259,9 +259,21 @@ sed "s|^Exec=vela|Exec=$BINDIR/vela|" data/vela.desktop | install -Dm644 /dev/st
 sed "s|@BINDIR@|$BINDIR|" contrib/systemd/vela.service.in | install -Dm644 /dev/stdin "$CONFDIR/systemd/user/vela.service"
 install -Dm644 contrib/hyprland/vela.lua "$HYPRDIR/vela.lua"
 
-# Stops a process started by vela.lua (`<bin> shell`, `<bin> idle`); the
+# Stops a process started by vela.lua (`<bin> idle`); the
 # pattern is anchored so it can't hit this script.
 stop() { pkill -f "^$BINDIR/vela $1\$" 2>/dev/null || true; }
+
+# The control center: its unit, or a Quickshell vela.lua started without one
+# (`vela shell` execs qs, so its command line is Quickshell's).
+SHELL_UNIT="$CONFDIR/systemd/user/vela-shell.service"
+stop_shell() {
+    systemctl --user stop vela-shell.service 2>/dev/null || true
+    pkill -f "qs -p $BINDIR/../share/vela/shell\$" 2>/dev/null || true
+    rm -f "$SHELL_UNIT"
+}
+if has panel; then
+    sed "s|@BINDIR@|$BINDIR|" contrib/systemd/vela-shell.service.in | install -Dm644 /dev/stdin "$SHELL_UNIT"
+fi
 
 # ------------------------------------------------------------ control center files
 # The panel, the share picker, Pulse and Drives all run from the shell directory.
@@ -283,18 +295,18 @@ if has panel || has share-picker || has pulse || has drives; then
     command -v qs >/dev/null || warn "Quickshell (qs) not found — the control center, the share picker and Pulse need it"
 else
     if removed panel; then
-        stop shell
+        stop_shell
         say "control center removed"
     fi
     rm -rf "$DATADIR/vela/shell"
 fi
 if has panel && ! had panel; then
-    say "control center: starts with Hyprland (now: setsid $BINDIR/vela shell)"
+    say "control center: starts with Hyprland (now: systemctl --user restart vela-shell)"
 fi
 
 # Panel dropped but the shell files stay (share picker or Pulse).
 if removed panel && { has share-picker || has pulse || has drives; }; then
-    stop shell
+    stop_shell
     say "control center removed"
 fi
 

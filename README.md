@@ -427,7 +427,7 @@ a terminal.
 | File | Location |
 | --- | --- |
 | `vela`, `vela-daemon`, `vela-share-picker`, `vela-pulse` | `~/.local/bin/` |
-| systemd user unit | `~/.config/systemd/user/vela.service` |
+| systemd user units | `~/.config/systemd/user/vela.service`, `vela-shell.service` |
 | Hyprland module | `~/.config/hypr/vela.lua` |
 | control center and Pulse (QML) | `~/.local/share/vela/shell` |
 | component selection | `~/.local/share/vela/components.toml` |
@@ -518,7 +518,8 @@ Register the MCP server yourself:
 2. **Layer rules**: blur behind the launcher, its backdrop and the control
    center; Hyprland's own layer animation off (vela animates itself).
 3. **Autostart** of the daemon (`vela.service`, or the daemon directly).
-4. **Control center**: `vela shell` (`shell = false` to skip). Don't also start
+4. **Control center**: `vela-shell.service`, or `vela shell` directly; the unit
+   restarts it after a crash (`shell = false` to skip). Don't also start
    `qs` yourself: two notification daemons would fight.
 5. **Idle**: `vela idle` runs hypridle with the *Power & idle* settings
    (`idle = false` to skip). Don't also start hypridle yourself.

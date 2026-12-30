@@ -66,6 +66,12 @@ local s = run(nil, { panel_peek = "SUPER + T" })
 check("full: Super tap", s.tap)
 check("full: shell", s.shell)
 check("full: idle", s.idle)
+-- The control center runs as a unit, so a crash restarts it; directly without one.
+local unit
+for _, c in ipairs(s.exec) do unit = unit or (c:match("vela%-shell%.service") and c) end
+check("full: shell as a unit", unit and unit:match("restart vela%-shell%.service"))
+check("full: shell without the unit", unit and unit:match("|| %S+ shell$"))
+check("full: shell gets the session", unit and unit:match("import%-environment [^&]*WAYLAND_DISPLAY[^&]*XCURSOR_THEME"))
 check("full: peek bind", #s.binds == 1)
 
 check("full: Pulse shortcut", s.pulse == "CTRL + SHIFT + Escape")

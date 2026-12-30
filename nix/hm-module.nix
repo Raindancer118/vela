@@ -150,6 +150,25 @@ in
       };
     };
 
+    # Same unit as contrib/systemd/vela-shell.service.in; vela.lua starts it.
+    systemd.user.services.vela-shell = {
+      Unit = {
+        Description = "vela control center";
+        Documentation = "https://github.com/Raindancer118/vela";
+        PartOf = [ "graphical-session.target" ];
+        After = [ "graphical-session.target" ];
+        StartLimitIntervalSec = 60;
+        StartLimitBurst = 5;
+      };
+      Service = {
+        Type = "simple";
+        ExecStart = "${cfg.package}/bin/vela shell";
+        Restart = "on-failure";
+        RestartSec = 1;
+        KillMode = "process";
+      };
+    };
+
     # Same format install.sh writes; vela and vela.lua read it.
     xdg.dataFile."vela/components.toml".text = ''
       profile = "custom"

@@ -245,21 +245,26 @@ pub fn nix_component_steps(before: &Installed, after: &Installed, vela: &Path, i
     let changed = |c: Component| before.has(c) != after.has(c);
     let bin = vela.to_string_lossy().into_owned();
     let mut steps = Vec::new();
-    for (c, word, what) in [(Component::Panel, "shell", "the control center"), (Component::Idle, "idle", "idle handling")] {
-        if before.has(c) && !after.has(c) {
-            steps.push(Step {
-                title: format!("Stopping {what}"),
-                // Exactly how vela.lua started it; none running is fine.
-                argv: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    r#"pkill -f "^$1 $2\$" || true"#.into(),
-                    "sh".into(),
-                    bin.clone(),
-                    word.into(),
-                ],
-            });
-        }
+    // Neither running is fine.
+    if before.has(Component::Panel) && !after.has(Component::Panel) {
+        steps.push(Step {
+            title: "Stopping the control center".into(),
+            argv: vec!["sh".into(), "-c".into(), "systemctl --user stop vela-shell.service || true".into()],
+        });
+    }
+    if before.has(Component::Idle) && !after.has(Component::Idle) {
+        steps.push(Step {
+            title: "Stopping idle handling".into(),
+            // Exactly how vela.lua started it.
+            argv: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"pkill -f "^$1 $2\$" || true"#.into(),
+                "sh".into(),
+                bin.clone(),
+                "idle".into(),
+            ],
+        });
     }
     if in_hyprland
         && [Component::Launcher, Component::Panel, Component::Idle, Component::Hyprland]
@@ -271,13 +276,17 @@ pub fn nix_component_steps(before: &Installed, after: &Installed, vela: &Path, i
             argv: vec!["hyprctl".into(), "reload".into(), "config-only".into()],
         });
         // vela.lua starts these only with Hyprland.
-        for (c, word, what) in [(Component::Panel, "shell", "the control center"), (Component::Idle, "idle", "idle handling")] {
-            if !before.has(c) && after.has(c) {
-                steps.push(Step {
-                    title: format!("Starting {what}"),
-                    argv: vec!["setsid".into(), "-f".into(), bin.clone(), word.into()],
-                });
-            }
+        if !before.has(Component::Panel) && after.has(Component::Panel) {
+            steps.push(Step {
+                title: "Starting the control center".into(),
+                argv: vec!["systemctl".into(), "--user".into(), "restart".into(), "vela-shell.service".into()],
+            });
+        }
+        if !before.has(Component::Idle) && after.has(Component::Idle) {
+            steps.push(Step {
+                title: "Starting idle handling".into(),
+                argv: vec!["setsid".into(), "-f".into(), bin.clone(), "idle".into()],
+            });
         }
     }
     steps.push(Step {
@@ -394,13 +403,15 @@ mod tests {
             titles(&off),
             ["Stopping the control center", "Stopping idle handling", "Reloading Hyprland", "Restarting vela"]
         );
-        assert_eq!(off[0].argv[4..], ["/nix/store/x-vela/bin/vela".to_owned(), "shell".to_owned()]);
+        assert!(off[0].argv.iter().any(|a| a.contains("stop vela-shell.service")));
+        assert_eq!(off[1].argv[4..], ["/nix/store/x-vela/bin/vela".to_owned(), "idle".to_owned()]);
         let on = nix_component_steps(&less, &full, vela, true);
         assert_eq!(
             titles(&on),
             ["Reloading Hyprland", "Starting the control center", "Starting idle handling", "Restarting vela"]
         );
-        assert_eq!(on[1].argv, ["setsid", "-f", "/nix/store/x-vela/bin/vela", "shell"]);
+        assert_eq!(on[1].argv, ["systemctl", "--user", "restart", "vela-shell.service"]);
+        assert_eq!(on[2].argv, ["setsid", "-f", "/nix/store/x-vela/bin/vela", "idle"]);
         // Outside Hyprland vela.lua starts them next time.
         assert_eq!(titles(&nix_component_steps(&less, &full, vela, false)), ["Restarting vela"]);
         // Only the daemon reads these.
@@ -414,7 +425,7 @@ mod tests {
     fn stopping_matches_only_the_process_vela_lua_started() {
         let full = Installed::profile("full", true);
         let mut less = full.clone();
-        less.set_nixos(Component::Panel, false, true);
+        less.set_nixos(Component::Idle, false, true);
         let step = &nix_component_steps(&full, &less, Path::new("/x/vela"), false)[0];
         // Run it with a pkill that prints its pattern.
         let dir = tempfile::tempdir().unwrap();
@@ -426,7 +437,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "none running is no failure");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "^/x/vela shell$\n");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "^/x/vela idle$\n");
     }
 
     const LATEST: &str = r#"{"tag_name":"0.36.0","assets":[

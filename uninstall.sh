@@ -13,7 +13,8 @@ HYPRDIR="$CONFDIR/hypr"
 say() { printf '\033[1;34m::\033[0m %s\n' "$*"; }
 
 "$PREFIX/bin/vela" quit 2>/dev/null || true
-systemctl --user stop vela.service 2>/dev/null || true
+systemctl --user stop vela.service vela-shell.service 2>/dev/null || true
+pkill -f "qs -p $PREFIX/bin/../share/vela/shell\$" 2>/dev/null || true
 
 pkill -f "qs -p $DATADIR/vela/shell/pulse.qml" 2>/dev/null || true
 pkill -f "qs -p $DATADIR/vela/shell/drives.qml" 2>/dev/null || true
@@ -25,7 +26,7 @@ rm -f "$PREFIX/bin/vela" "$PREFIX/bin/vela-daemon" "$PREFIX/bin/vela-share-picke
     "$DATADIR/icons/hicolor/scalable/apps/vela.svg" \
     "$DATADIR/icons/hicolor/scalable/apps/vela-claude-symbolic.svg" \
     "$DATADIR/icons/hicolor/scalable/apps/vela-drag-handle-symbolic.svg" \
-    "$CONFDIR/systemd/user/vela.service" \
+    "$CONFDIR/systemd/user/vela.service" "$CONFDIR/systemd/user/vela-shell.service" \
     "$HYPRDIR/vela.lua"
 rm -rf "$DATADIR/vela/shell"
 if [[ -e /usr/lib/vela/vela-hotspot-helper ]] && ! pacman -Qqo /usr/lib/vela/vela-hotspot-helper >/dev/null 2>&1; then

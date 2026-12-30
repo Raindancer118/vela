@@ -55,7 +55,8 @@ local defaults = {
     -- Blur behind the launcher; vela animates itself, so Hyprland doesn't.
     blur = true,
     ignore_alpha = 0.3,
-    -- Start the control center (`vela shell`, needs Quickshell) with Hyprland.
+    -- Start the control center (`vela shell`, needs Quickshell) with Hyprland
+    -- (as systemd user service if installed).
     -- Don't also start `qs` yourself: two notification daemons would fight.
     shell = true,
     -- Run hypridle with vela's [idle] settings (`vela idle`). Don't also
@@ -186,7 +187,12 @@ function M.setup(opts)
 
     if o.shell then
         hl.on("hyprland.start", function()
-            hl.exec_cmd(bin .. " shell")
+            -- As a unit, so it comes back after a crash; directly where the
+            -- unit isn't installed. reset-failed: a session that just ended
+            -- may have used up the start limit.
+            hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID DISPLAY XCURSOR_THEME XCURSOR_SIZE"
+                .. "; systemctl --user reset-failed vela-shell.service 2>/dev/null"
+                .. "; systemctl --user restart vela-shell.service 2>/dev/null || " .. bin .. " shell")
         end)
     end
 

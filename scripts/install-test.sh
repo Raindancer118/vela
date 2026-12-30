@@ -69,6 +69,7 @@ check "minimal: drives off" key drives false
 check "minimal: no shell" test ! -e "$DATA/vela/shell"
 check "minimal: vela.lua" test -f "$HOME/.config/hypr/vela.lua"
 check "minimal: unit" test -f "$HOME/.config/systemd/user/vela.service"
+check "minimal: no control center unit" test ! -e "$HOME/.config/systemd/user/vela-shell.service"
 check "minimal: profile" key profile '"minimal"'
 check "minimal: launcher on" key launcher true
 check "minimal: panel off" key panel false
@@ -83,6 +84,10 @@ check "minimal: vela sees the launcher" sh -c "'$BIN/vela' components | grep -q 
 installed --profile full -y
 check "full: share picker" test -x "$BIN/vela-share-picker"
 check "full: shell" test -f "$DATA/vela/shell/shell.qml"
+unit="$HOME/.config/systemd/user/vela-shell.service"
+check "full: control center unit" grep -qx "ExecStart=$BIN/vela shell" "$unit"
+# Quickshell catches its own crashes and exits with 255: on-abnormal never sees one.
+check "full: control center restarts after a crash" grep -qx "Restart=on-failure" "$unit"
 check "full: share picker qml" test -f "$DATA/vela/shell/share-picker.qml"
 check "full: share picker js" test -f "$DATA/vela/shell/sharepicker/logic.js"
 check "full: pulse" test -x "$BIN/vela-pulse"
@@ -139,6 +144,8 @@ check "panel: MCP still registered" test -e "$HOME/.mcp-registered"
 # Dropping Claude unregisters the MCP server; Pulse or Drives alone keep the
 # shell files, dropping both removes them.
 installed --without claude,panel -y
+check "drop: control center unit removed" test ! -e "$unit"
+check "drop: control center stopped" grep -qx "systemctl --user stop vela-shell.service" "$log"
 check "drop: MCP removed" test ! -e "$HOME/.mcp-registered"
 check "drop: pulse keeps the shell" test -f "$DATA/vela/shell/pulse.qml"
 installed --without pulse -y
@@ -182,6 +189,7 @@ installed --profile full -y
 mkdir -p "$XDG_CONFIG_HOME/vela" && echo '# mine' >"$XDG_CONFIG_HOME/vela/config.toml"
 ./uninstall.sh >>"$tmp/out.log" 2>&1
 check "uninstall: vela gone" test ! -e "$BIN/vela"
+check "uninstall: control center unit gone" test ! -e "$unit"
 check "uninstall: pulse gone" test ! -e "$BIN/vela-pulse"
 check "uninstall: quickshare menu entry gone" test ! -e "$DATA/applications/vela-quickshare.desktop"
 check "uninstall: quickshare service menu gone" test ! -e "$DATA/kio/servicemenus/vela-quickshare.desktop"
