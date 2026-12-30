@@ -102,7 +102,8 @@ elif ! grep -q "unknown lancher" "$tmp/typo.log"; then
 fi
 nix eval --raw "path:$tmp#default.activationPackage.drvPath" >/dev/null
 
-grep -q '/bin/vela shell$' <<<"$(nix eval --raw "path:$tmp#default.config.systemd.user.services.vela-shell.Service.ExecStart")" ||
+# Home Manager turns ExecStart into a list.
+grep -q '/bin/vela shell"' <<<"$(nix eval --json "path:$tmp#default.config.systemd.user.services.vela-shell.Service.ExecStart")" ||
     { echo "FAIL: default: control center unit"; fails=$((fails + 1)); }
 
 ((fails == 0)) || exit 1
